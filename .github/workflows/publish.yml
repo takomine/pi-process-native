@@ -1,0 +1,52 @@
+name: Publish Package
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Verify release metadata
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            throw "Tag ${{ github.ref_name }} does not match package version $version"
+          }
+      - name: Check whether version already exists
+        id: version
+        shell: pwsh
+        run: |
+          $name = node -p "require('./package.json').name"
+          $version = node -p "require('./package.json').version"
+          npm view "$name@$version" version *> $null
+          "exists=$($LASTEXITCODE -eq 0)".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+          exit 0
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm audit
+      - name: Publish to npm with provenance
+        if: steps.version.outputs.exists != 'true'
+        run: npm publish --access public --provenance --ignore-scripts
+      - name: Create GitHub release
+        shell: pwsh
+        run: |
+          gh release view "${{ github.ref_name }}" *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create "${{ github.ref_name }}" --title "pi-process-native ${{ github.ref_name }}" --generate-notes
+          }
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    name: Node ${{ matrix.node-version }} / Pi ${{ matrix.pi-version }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - node-version: "22.19.0"
+            pi-version: "0.83.0"
+          - node-version: "24"
+            pi-version: "latest"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node-version }}
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - name: Select Pi compatibility target
+        shell: pwsh
+        run: npm install --no-save --ignore-scripts "@earendil-works/pi-coding-agent@$env:PI_VERSION" "@earendil-works/pi-ai@$env:PI_VERSION"
+        env:
+          PI_VERSION: ${{ matrix.pi-version }}
+      - run: npm run check
+
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm audit
+      - name: Verify package
+        shell: pwsh
+        run: |
+          $pack = npm pack --dry-run --json | ConvertFrom-Json
+          $paths = @($pack[0].files.path)
+          if ($paths -notcontains "src/index.ts") { throw "src/index.ts is missing" }
+          if ($paths | Where-Object { $_ -like "test/*" }) { throw "Tests must not be packed" }
