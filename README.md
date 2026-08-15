@@ -26,10 +26,10 @@ Direct `executable` mode does not require PowerShell.
 
 ## Installation
 
-Install the pinned npm release:
+Install the latest npm release:
 
 ```powershell
-pi install npm:pi-process-native@0.1.0
+pi install npm:pi-process-native
 ```
 
 From GitHub:
