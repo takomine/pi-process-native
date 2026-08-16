@@ -58,3 +58,93 @@ test("active process names and limits are enforced", async () => {
   await assert.rejects(() => processes.start(nodeSpec("setInterval(() => {}, 1000)", { name: "other" })), /Maximum active/);
   await processes.stopAll();
 });
+
+test("concurrent starts reserve active slots", async () => {
+  const processes = manager({ maxProcesses: 1, defaultStopTimeoutSeconds: 0.2 });
+  const results = await Promise.allSettled([
+    processes.start(nodeSpec("setInterval(() => {}, 1000)", { name: "first" })),
+    processes.start(nodeSpec("setInterval(() => {}, 1000)", { name: "second" })),
+  ]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(results.filter((result) => result.status === "rejected").length, 1);
+  assert.match(results.find((result) => result.status === "rejected").reason.message, /Maximum active/);
+  await processes.stopAll();
+});
+
+test("concurrent starts reserve process names", async () => {
+  const processes = manager({ maxProcesses: 2, defaultStopTimeoutSeconds: 0.2 });
+  const results = await Promise.allSettled([
+    processes.start(nodeSpec("setInterval(() => {}, 1000)", { name: "shared" })),
+    processes.start(nodeSpec("setInterval(() => {}, 1000)", { name: "shared" })),
+  ]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.match(results.find((result) => result.status === "rejected").reason.message, /already exists/);
+  await processes.stopAll();
+});
+
+test("shutdown cancels a start that is pending filesystem validation", async () => {
+  const processes = manager();
+  const starting = processes.start(nodeSpec("setInterval(() => {}, 1000)", { name: "late" }));
+  const stopping = processes.stopAll();
+  await assert.rejects(starting, /shutting down/);
+  await stopping;
+  assert.deepEqual(processes.list(), []);
+});
+
+test("spawn failures are recorded and reported", async () => {
+  const processes = manager();
+  await assert.rejects(
+    () => processes.start({ executable: "Z:\\missing\\pi-process-native.exe", cwd: process.cwd() }),
+    /ENOENT|failed to start/i,
+  );
+  assert.equal(processes.list()[0].state, "failed");
+});
+
+test("readiness timeout can leave the process running", async () => {
+  const processes = manager({ defaultStopTimeoutSeconds: 0.2 });
+  const result = await processes.start(nodeSpec("setInterval(() => {}, 1000)", {
+    readyText: "never", readyTimeoutSeconds: 0.1, stopOnReadyTimeout: false,
+  }));
+  assert.equal(result.readyTimedOut, true);
+  assert.equal(result.process.state, "running");
+  await processes.stopAll();
+});
+
+test("concurrent stop calls are idempotent", async () => {
+  const processes = manager({ defaultStopTimeoutSeconds: 2 });
+  await processes.start(nodeSpec("setInterval(() => {}, 1000)", { name: "stop-twice" }));
+  const stopped = await Promise.all([processes.stop("stop-twice", 2), processes.stop("stop-twice", 2)]);
+  assert.ok(stopped.every((snapshot) => snapshot.state === "stopped"));
+});
+
+test("stop reports an unconfirmed termination", async () => {
+  const processes = new ProcessManager(
+    { ...DEFAULT_CONFIG, defaultStopTimeoutSeconds: 0.05 },
+    async () => false,
+  );
+  const started = await processes.start(nodeSpec("setTimeout(() => {}, 300)"));
+  await assert.rejects(() => processes.stop(started.process.id, 0.05), /Unable to confirm/);
+  const completed = await processes.wait(started.process.id, 2);
+  assert.equal(completed.completed, true);
+});
+
+test("stopAll attempts every process before reporting failures", async () => {
+  const processes = new ProcessManager(
+    { ...DEFAULT_CONFIG, maxProcesses: 2, defaultStopTimeoutSeconds: 0.05 },
+    async () => false,
+  );
+  const first = await processes.start(nodeSpec("setTimeout(() => {}, 300)"));
+  const second = await processes.start(nodeSpec("setTimeout(() => {}, 300)"));
+  await assert.rejects(() => processes.stopAll(), AggregateError);
+  assert.ok(processes.list().every((snapshot) => snapshot.state === "stopping"));
+  await Promise.all([processes.wait(first.process.id, 2), processes.wait(second.process.id, 2)]);
+});
+
+test("completed records are pruned to the documented limit", async () => {
+  const processes = manager();
+  for (let index = 0; index < 34; index++) {
+    const started = await processes.start(nodeSpec(""));
+    await processes.wait(started.process.id, 2);
+  }
+  assert.equal(processes.list().length, 32);
+});

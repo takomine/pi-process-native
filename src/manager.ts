@@ -61,23 +61,32 @@ function isTerminal(state: ProcessState): state is TerminalProcessState {
 	return state === "stopped" || state === "exited" || state === "failed";
 }
 
-function delay(milliseconds: number): Promise<void> {
-	return new Promise((resolve) => setTimeout(resolve, milliseconds));
-}
-
-async function runTaskkill(pid: number, force: boolean): Promise<void> {
-	await new Promise<void>((resolve) => {
+async function runTaskkill(pid: number, force: boolean, timeoutMilliseconds: number): Promise<boolean> {
+	return new Promise<boolean>((resolve) => {
 		const args = ["/PID", String(pid), "/T"];
 		if (force) args.push("/F");
 		let child: ChildProcess;
+		let settled = false;
+		let timer: NodeJS.Timeout | undefined;
+		const finish = (result: boolean) => {
+			if (settled) return;
+			settled = true;
+			if (timer) clearTimeout(timer);
+			resolve(result);
+		};
 		try {
 			child = spawn("taskkill.exe", args, { stdio: "ignore", windowsHide: true });
 		} catch {
-			resolve();
+			finish(false);
 			return;
 		}
-		child.once("error", () => resolve());
-		child.once("close", () => resolve());
+		child.once("error", () => finish(false));
+		child.once("close", (code) => finish(code === 0));
+		timer = setTimeout(() => {
+			child.kill();
+			finish(false);
+		}, timeoutMilliseconds);
+		timer.unref();
 	});
 }
 
@@ -85,10 +94,15 @@ export class ProcessManager {
 	private readonly records = new Map<string, ManagedProcess>();
 	private readonly config: ProcessNativeConfig;
 	private runtime?: PowerShellRuntime;
+	private readonly taskkill: typeof runTaskkill;
 	private shuttingDown = false;
+	private pendingStarts = 0;
+	private readonly pendingNames = new Set<string>();
+	private readonly pendingStartWaiters = new Set<() => void>();
 
-	constructor(config: ProcessNativeConfig) {
+	constructor(config: ProcessNativeConfig, taskkill: typeof runTaskkill = runTaskkill) {
 		this.config = config;
+		this.taskkill = taskkill;
 	}
 
 	private createId(): string {
@@ -132,6 +146,34 @@ export class ProcessManager {
 		return [...this.records.values()].filter((record) => !isTerminal(record.state)).length;
 	}
 
+	private reserveStart(name?: string): () => void {
+		if (this.shuttingDown) throw new Error("Process manager is shutting down");
+		if (this.activeCount() + this.pendingStarts >= this.config.maxProcesses) {
+			throw new Error(`Maximum active process count (${this.config.maxProcesses}) reached`);
+		}
+		if (name && (this.pendingNames.has(name) || [...this.records.values()].some((record) => record.name === name && !isTerminal(record.state)))) {
+			throw new Error(`An active process named ${JSON.stringify(name)} already exists`);
+		}
+		this.pendingStarts++;
+		if (name) this.pendingNames.add(name);
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			this.pendingStarts--;
+			if (name) this.pendingNames.delete(name);
+			if (this.pendingStarts === 0) {
+				for (const resolve of this.pendingStartWaiters) resolve();
+				this.pendingStartWaiters.clear();
+			}
+		};
+	}
+
+	private waitForPendingStarts(): Promise<void> {
+		if (this.pendingStarts === 0) return Promise.resolve();
+		return new Promise((resolve) => this.pendingStartWaiters.add(resolve));
+	}
+
 	private pruneCompleted(): void {
 		const completed = [...this.records.values()]
 			.filter((record) => isTerminal(record.state))
@@ -140,14 +182,12 @@ export class ProcessManager {
 	}
 
 	async start(spec: StartSpec, signal?: AbortSignal): Promise<{ process: ProcessSnapshot; readyTimedOut: boolean }> {
-		if (this.shuttingDown) throw new Error("Process manager is shutting down");
-		if (this.activeCount() >= this.config.maxProcesses) throw new Error(`Maximum active process count (${this.config.maxProcesses}) reached`);
 		if (Boolean(spec.command) === Boolean(spec.executable)) throw new Error("Provide exactly one of command or executable");
-		if (spec.name && [...this.records.values()].some((record) => record.name === spec.name && !isTerminal(record.state))) {
-			throw new Error(`An active process named ${JSON.stringify(spec.name)} already exists`);
-		}
 		if (spec.readyText === "") throw new Error("readyText must not be empty");
-		await access(spec.cwd);
+		const releaseStart = this.reserveStart(spec.name);
+		try {
+			await access(spec.cwd);
+			if (this.shuttingDown) throw new Error("Process manager is shutting down");
 
 		let executable: string;
 		let args: string[];
@@ -175,6 +215,7 @@ export class ProcessManager {
 			logs: new LogBuffer(this.config.maxBufferBytesPerProcess), events: new EventEmitter(), readinessWindow: "", stopRequested: false,
 		};
 		this.records.set(record.id, record);
+		releaseStart();
 		this.pruneCompleted();
 
 		const append = (stream: "stdout" | "stderr", text: string) => {
@@ -203,6 +244,7 @@ export class ProcessManager {
 			record.error = error.message;
 			record.exitedAt = Date.now();
 			this.notify(record);
+			this.pruneCompleted();
 		});
 		child.once("exit", (code) => {
 			record.exitCode = code;
@@ -214,6 +256,7 @@ export class ProcessManager {
 				child.stdout?.destroy();
 				child.stderr?.destroy();
 			}, 1000);
+			this.pruneCompleted();
 		});
 		if (stdin !== undefined) {
 			child.stdin?.on("error", () => {});
@@ -244,6 +287,9 @@ export class ProcessManager {
 			return { process: this.snapshot(record), readyTimedOut: false };
 		} finally {
 			signal?.removeEventListener("abort", onAbort);
+		}
+		} finally {
+			releaseStart();
 		}
 	}
 
@@ -287,7 +333,8 @@ export class ProcessManager {
 		const record = this.resolve(id);
 		if (isTerminal(record.state)) return this.snapshot(record);
 		if (record.state === "stopping") {
-			await this.waitFor(record, (item) => isTerminal(item.state), timeoutSeconds);
+			const stopped = await this.waitFor(record, (item) => isTerminal(item.state), timeoutSeconds);
+			if (!stopped) throw new Error(`Unable to confirm that process ${record.name ?? record.id} stopped`);
 			return this.snapshot(record);
 		}
 		record.stopRequested = true;
@@ -295,19 +342,25 @@ export class ProcessManager {
 		this.notify(record);
 		const pid = record.child.pid;
 		if (pid) {
-			await runTaskkill(pid, false);
+			const taskkillTimeoutMilliseconds = Math.max(1000, Math.min(timeoutSeconds * 1000, 5000));
+			await this.taskkill(pid, false, taskkillTimeoutMilliseconds);
 			// Windows console processes rarely respond to taskkill without /F.
 			// Keep the graceful phase short, then terminate the full tree.
 			const gracefulSeconds = Math.min(timeoutSeconds, 1);
 			const stopped = await this.waitFor(record, (item) => isTerminal(item.state), gracefulSeconds);
 			if (!stopped) {
-				await runTaskkill(pid, true);
+				await this.taskkill(pid, true, taskkillTimeoutMilliseconds);
 				await this.waitFor(record, (item) => isTerminal(item.state), Math.min(timeoutSeconds, 5));
 			}
 		} else {
 			record.state = "stopped";
 			record.exitedAt = Date.now();
 			this.notify(record);
+			this.pruneCompleted();
+		}
+		if (!isTerminal(record.state)) {
+			record.error = `Unable to confirm that process ${record.name ?? record.id} stopped`;
+			throw new Error(record.error);
 		}
 		return this.snapshot(record);
 	}
@@ -315,8 +368,13 @@ export class ProcessManager {
 	async stopAll(): Promise<ProcessSnapshot[]> {
 		this.shuttingDown = true;
 		try {
+			await this.waitForPendingStarts();
 			const active = [...this.records.values()].filter((record) => !isTerminal(record.state));
-			await Promise.all(active.map((record) => this.stop(record.id)));
+			const results = await Promise.allSettled(active.map((record) => this.stop(record.id)));
+			const failures = results
+				.filter((result): result is PromiseRejectedResult => result.status === "rejected")
+				.map((result) => result.reason);
+			if (failures.length > 0) throw new AggregateError(failures, `Failed to stop ${failures.length} managed process${failures.length === 1 ? "" : "es"}`);
 			return this.list();
 		} finally {
 			this.shuttingDown = false;

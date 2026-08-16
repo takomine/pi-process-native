@@ -1,6 +1,6 @@
 {
   "name": "pi-process-native",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Deterministic background process supervision for the Pi coding agent on Windows",
   "license": "MIT",
   "author": "Tako (https://github.com/takomine)",

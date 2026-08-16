@@ -27,10 +27,13 @@ test("file configuration and environment overrides are validated", () => {
   } finally { f.close(); }
 });
 
-test("numeric limits reject unsafe values", () => {
+test("numeric limits reject unsafe and fractional values", () => {
   const f = fixture();
   try {
     assert.throws(() => loadConfig(f.dir, { PI_PROCESS_NATIVE_MAX_PROCESSES: "0" }), /between 1 and 64/);
     assert.throws(() => loadConfig(f.dir, { PI_PROCESS_NATIVE_MAX_BUFFER_BYTES: "12" }), /between 65536/);
+    assert.throws(() => loadConfig(f.dir, { PI_PROCESS_NATIVE_MAX_PROCESSES: "1.5" }), /must be an integer/);
+    writeFileSync(f.path, JSON.stringify({ maxBufferBytesPerProcess: 65536.5 }));
+    assert.throws(() => loadConfig(f.dir, {}), /must be an integer/);
   } finally { f.close(); }
 });

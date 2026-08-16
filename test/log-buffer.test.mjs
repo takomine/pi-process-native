@@ -11,6 +11,15 @@ test("log buffer retains a bounded UTF-8 tail", () => {
   assert.ok(result.discardedBytes > 0);
 });
 
+test("oversized chunks count all previously buffered bytes as discarded", () => {
+  const logs = new LogBuffer(12);
+  logs.append("stdout", "old-data");
+  logs.append("stdout", "abcdefghijklmnopqrst");
+  const result = logs.text();
+  assert.equal(Buffer.byteLength(result.text, "utf8"), 12);
+  assert.equal(result.discardedBytes, 16);
+});
+
 test("log cursors return only later entries", () => {
   const logs = new LogBuffer(1024);
   logs.append("stdout", "one\n");

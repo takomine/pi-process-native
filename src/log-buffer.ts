@@ -33,7 +33,7 @@ export class LogBuffer {
 		if (size > this.maxBytes) {
 			value = utf8Tail(value, this.maxBytes);
 			const retained = Buffer.byteLength(value, "utf8");
-			this.discardedBytes += size - retained;
+			this.discardedBytes += this.bytes + size - retained;
 			size = retained;
 			this.entries = [];
 			this.bytes = 0;

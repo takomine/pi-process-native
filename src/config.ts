@@ -51,6 +51,12 @@ function numberValue(value: unknown, field: string, source: string, minimum: num
 	return parsed;
 }
 
+function integerValue(value: unknown, field: string, source: string, minimum: number, maximum: number): number {
+	const parsed = numberValue(value, field, source, minimum, maximum);
+	if (!Number.isInteger(parsed)) throw new ConfigError(`${source}: ${field} must be an integer`);
+	return parsed;
+}
+
 function executableValue(value: unknown, source: string): "auto" | string {
 	if (typeof value !== "string" || !value.trim()) {
 		throw new ConfigError(`${source}: powerShellExecutable must be "auto" or an absolute path`);
@@ -71,8 +77,8 @@ function parseObject(value: unknown, source: string): Partial<ProcessNativeConfi
 	const result: Partial<ProcessNativeConfig> = {};
 	if ("powerShellExecutable" in input) result.powerShellExecutable = executableValue(input.powerShellExecutable, source);
 	if ("loadPowerShellProfile" in input) result.loadPowerShellProfile = booleanValue(input.loadPowerShellProfile, "loadPowerShellProfile", source);
-	if ("maxProcesses" in input) result.maxProcesses = numberValue(input.maxProcesses, "maxProcesses", source, 1, 64);
-	if ("maxBufferBytesPerProcess" in input) result.maxBufferBytesPerProcess = numberValue(input.maxBufferBytesPerProcess, "maxBufferBytesPerProcess", source, 64 * 1024, 10 * 1024 * 1024);
+	if ("maxProcesses" in input) result.maxProcesses = integerValue(input.maxProcesses, "maxProcesses", source, 1, 64);
+	if ("maxBufferBytesPerProcess" in input) result.maxBufferBytesPerProcess = integerValue(input.maxBufferBytesPerProcess, "maxBufferBytesPerProcess", source, 64 * 1024, 10 * 1024 * 1024);
 	if ("defaultReadyTimeoutSeconds" in input) result.defaultReadyTimeoutSeconds = numberValue(input.defaultReadyTimeoutSeconds, "defaultReadyTimeoutSeconds", source, 0.1, 3600);
 	if ("defaultStopTimeoutSeconds" in input) result.defaultStopTimeoutSeconds = numberValue(input.defaultStopTimeoutSeconds, "defaultStopTimeoutSeconds", source, 0.1, 60);
 	return result;
@@ -83,8 +89,8 @@ function parseEnvironment(env: NodeJS.ProcessEnv): Partial<ProcessNativeConfig> 
 	const result: Partial<ProcessNativeConfig> = {};
 	if (env.PI_PROCESS_NATIVE_PWSH_EXECUTABLE !== undefined) result.powerShellExecutable = executableValue(env.PI_PROCESS_NATIVE_PWSH_EXECUTABLE, source("PI_PROCESS_NATIVE_PWSH_EXECUTABLE"));
 	if (env.PI_PROCESS_NATIVE_LOAD_PROFILE !== undefined) result.loadPowerShellProfile = booleanValue(env.PI_PROCESS_NATIVE_LOAD_PROFILE, "loadPowerShellProfile", source("PI_PROCESS_NATIVE_LOAD_PROFILE"));
-	if (env.PI_PROCESS_NATIVE_MAX_PROCESSES !== undefined) result.maxProcesses = numberValue(env.PI_PROCESS_NATIVE_MAX_PROCESSES, "maxProcesses", source("PI_PROCESS_NATIVE_MAX_PROCESSES"), 1, 64);
-	if (env.PI_PROCESS_NATIVE_MAX_BUFFER_BYTES !== undefined) result.maxBufferBytesPerProcess = numberValue(env.PI_PROCESS_NATIVE_MAX_BUFFER_BYTES, "maxBufferBytesPerProcess", source("PI_PROCESS_NATIVE_MAX_BUFFER_BYTES"), 64 * 1024, 10 * 1024 * 1024);
+	if (env.PI_PROCESS_NATIVE_MAX_PROCESSES !== undefined) result.maxProcesses = integerValue(env.PI_PROCESS_NATIVE_MAX_PROCESSES, "maxProcesses", source("PI_PROCESS_NATIVE_MAX_PROCESSES"), 1, 64);
+	if (env.PI_PROCESS_NATIVE_MAX_BUFFER_BYTES !== undefined) result.maxBufferBytesPerProcess = integerValue(env.PI_PROCESS_NATIVE_MAX_BUFFER_BYTES, "maxBufferBytesPerProcess", source("PI_PROCESS_NATIVE_MAX_BUFFER_BYTES"), 64 * 1024, 10 * 1024 * 1024);
 	return result;
 }
 
